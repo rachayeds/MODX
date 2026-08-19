@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Live MIDI Controller</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#12161c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body { margin:0; padding:0; height:100%; background:#12161c; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
+
+  #topbar { display:flex; align-items:center; gap:8px; padding:8px; background:#0b0e13; flex-wrap:wrap; }
+  #topbar select, #topbar button, #topbar input {
+    background:#22293a; color:#fff; border:none; border-radius:6px; padding:8px 10px; font-size:13px;
+  }
+  #status { color:#9aa5b1; font-size:12px; margin-left:auto; }
+  #pageLabel { color:#ffb454; font-weight:bold; font-size:14px; }
+
+  #grid {
+    display:grid;
+    grid-template-columns: repeat(4, 1fr);
+    grid-auto-rows: 1fr;
+    gap:6px;
+    padding:8px;
+    height: calc(100vh - 130px);
+  }
+  @media (min-width: 700px) {
+    #grid { grid-template-columns: repeat(8, 1fr); }
+  }
+
+  .pad {
+    background:#2d3b4f; color:#fff; border-radius:10px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    font-size:13px; font-weight:600; text-align:center; padding:4px; line-height:1.3;
+    touch-action: manipulation;
+  }
+  .pad small { opacity:0.65; font-weight:400; font-size:10px; margin-top:2px; }
+  .pad.active { background:#ff8c1a !important; }
+  .pad:active { filter: brightness(1.2); }
+
+  #bottombar {
+    position:fixed; bottom:0; left:0; right:0;
+    display:flex; justify-content:space-between; align-items:center;
+    background:#0b0e13; padding:10px 12px;
+  }
+  #bottombar button { background:#22293a; color:#fff; border:none; border-radius:8px; padding:12px 20px; font-size:16px; }
+
+  #setupModal {
+    position:fixed; inset:0; background:rgba(0,0,0,0.85);
+    display:flex; align-items:center; justify-content:center; z-index:999;
+  }
+  #setupModal.hidden { display:none; }
+  #setupBox {
+    background:#1b212c; padding:24px; border-radius:12px; width:90%; max-width:420px; color:#fff;
+  }
+  #setupBox h2 { margin-top:0; font-size:16px; color:#ffb454; }
+  #setupBox p { font-size:13px; color:#9aa5b1; line-height:1.5; }
+  #setupBox input {
+    width:100%; padding:12px; border-radius:8px; border:none; background:#2d3b4f; color:#fff;
+    font-size:14px; margin:10px 0; box-sizing:border-box;
+  }
+  #setupBox button { width:100%; padding:12px; border-radius:8px; border:none; background:#ff8c1a; color:#12161c; font-weight:bold; font-size:14px; }
+  #gearBtn { font-size:16px; }
+</style>
+</head>
+<body>
+
+<div id="setupModal">
+  <div id="setupBox">
+    <h2>ตั้งค่าเซิร์ฟเวอร์ MIDI</h2>
+    <p>ใส่ URL ของ server.py ที่รันอยู่ที่เครื่อง PC เช่น
+       <code>http://192.168.1.41:5000</code> (WiFi วงเดียวกัน)
+       หรือ URL จาก ngrok เช่น <code>https://xxxx.ngrok-free.app</code></p>
+    <input id="backendInput" type="text" placeholder="http://192.168.1.41:5000">
+    <button onclick="saveBackend()">บันทึกและเชื่อมต่อ</button>
+  </div>
+</div>
+
+<div id="topbar">
+  <button id="gearBtn" onclick="openSetup()">⚙</button>
+  <select id="portSelect"></select>
+  <button onclick="refreshPorts()">Refresh</button>
+  <button onclick="addPage()">+ Page</button>
+  <span id="pageLabel">Page 1/1</span>
+  <span id="status">ยังไม่เชื่อมต่อ</span>
+</div>
+
+<div id="grid"></div>
+
+<div id="bottombar">
+  <button onclick="prevPage()">◀ Prev</button>
+  <button onclick="nextPage()">Next ▶</button>
+</div>
+
+<script>
+let CONFIG = { pages: [] };
+let currentPage = 0;
+let BACKEND = localStorage.getItem('midi_backend_url') || '';
+
+function openSetup() {
+  document.getElementById('backendInput').value = BACKEND;
+  document.getElementById('setupModal').classList.remove('hidden');
+}
+
+function saveBackend() {
+  let val = document.getElementById('backendInput').value.trim().replace(/\/$/, '');
+  if (!val) return;
+  BACKEND = val;
+  localStorage.setItem('midi_backend_url', BACKEND);
+  document.getElementById('setupModal').classList.add('hidden');
+  init();
+}
+
+async function apiFetch(path, options) {
+  const res = await fetch(BACKEND + path, options);
+  return res.json();
+}
+
+async function loadConfig() {
+  try {
+    CONFIG = await apiFetch('/config');
+    document.getElementById('status').textContent = 'เชื่อมต่อแล้ว';
+    render();
+  } catch (e) {
+    document.getElementById('status').textContent = 'เชื่อมต่อ backend ไม่ได้';
+  }
+}
+
+function render() {
+  const grid = document.getElementById('grid');
+  grid.innerHTML = '';
+  const buttons = CONFIG.pages[currentPage] || [];
+  buttons.forEach((cfg, i) => {
+    const pad = document.createElement('div');
+    pad.className = 'pad';
+    pad.style.background = cfg.color || '#2d3b4f';
+    pad.innerHTML = `${cfg.label}<small>${cfg.sub || ''}</small>`;
+    pad.addEventListener('click', () => trigger(i, pad));
+    grid.appendChild(pad);
+  });
+  document.getElementById('pageLabel').textContent =
+    `Page ${currentPage + 1}/${CONFIG.pages.length || 1}`;
+}
+
+async function trigger(index, el) {
+  document.querySelectorAll('.pad').forEach(p => p.classList.remove('active'));
+  el.classList.add('active');
+  try {
+    const data = await apiFetch('/trigger', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ page: currentPage, index })
+    });
+    document.getElementById('status').textContent = data.message || (data.ok ? 'OK' : 'Error');
+  } catch (e) {
+    document.getElementById('status').textContent = 'ส่งไม่สำเร็จ (เช็ค backend)';
+  }
+}
+
+function prevPage() { if (currentPage > 0) { currentPage--; render(); } }
+function nextPage() { if (currentPage < CONFIG.pages.length - 1) { currentPage++; render(); } }
+
+async function addPage() {
+  try {
+    CONFIG = await apiFetch('/pages/add', { method: 'POST' });
+    currentPage = CONFIG.pages.length - 1;
+    render();
+  } catch (e) {}
+}
+
+async function refreshPorts() {
+  try {
+    const data = await apiFetch('/midi/ports');
+    const sel = document.getElementById('portSelect');
+    sel.innerHTML = '';
+    data.ports.forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p; opt.textContent = p;
+      if (p === data.current) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  } catch (e) {}
+}
+
+document.getElementById('portSelect').addEventListener('change', async (e) => {
+  try {
+    await apiFetch('/midi/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: e.target.value })
+    });
+  } catch (err) {}
+});
+
+function init() {
+  if (!BACKEND) { openSetup(); return; }
+  document.getElementById('setupModal').classList.add('hidden');
+  refreshPorts();
+  loadConfig();
+}
+
+document.addEventListener('DOMContentLoaded', init);
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>
